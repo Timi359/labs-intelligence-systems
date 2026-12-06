@@ -1,0 +1,4 @@
+variant,best_val_loss,best_step,parameters,context_len,n_layers,checkpoint,minutes
+minigpt_v2_deeper,7.785011243820191,599,4912000,64,4,models/minigpt_v2.pt,7.88
+minigpt_v3_longer_context,7.804006481170655,599,4520320,96,2,models/minigpt_v3.pt,10.01
+minigpt_v1_baseline,7.837453365325928,599,4516224,64,2,models/minigpt_v1.pt,6.68
