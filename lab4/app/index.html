@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Аналізатор логів Python</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<canvas id="matrix-rain" aria-hidden="true"></canvas>
+<main>
+  <h1>Аналізатор логів Python</h1>
+  <p class="lead">Встав лог Python-застосунку або traceback. Аналізатор шукає винятки та повідомлення WARNING/ERROR, а локальна модель пояснює, що могло статися і як це перевірити.</p>
+
+  <section class="panel">
+    <div class="row">
+      <label for="log-input">Лог або traceback</label>
+      <span id="char-count">0 / 100000</span>
+    </div>
+    <textarea id="log-input" spellcheck="false"></textarea>
+    <div class="actions">
+      <button id="analyze-button" class="primary" type="button">Проаналізувати</button>
+      <button id="clear-button" type="button">Очистити</button>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section id="results" aria-live="polite"></section>
+</main>
+
+<script>
+const matrixCanvas = document.querySelector("#matrix-rain");
+const matrixContext = matrixCanvas.getContext("2d");
+const matrixChars = "012345789";
+let matrixDrops = [];
+let matrixWidth = 0;
+let matrixHeight = 0;
+let matrixLastFrame = 0;
+
+function resizeMatrix() {
+  const scale = Math.min(window.devicePixelRatio || 1, 2);
+  matrixWidth = window.innerWidth;
+  matrixHeight = window.innerHeight;
+  matrixCanvas.width = Math.floor(matrixWidth * scale);
+  matrixCanvas.height = Math.floor(matrixHeight * scale);
+  matrixContext.setTransform(scale, 0, 0, scale, 0, 0);
+  matrixDrops = Array.from({ length: Math.ceil(matrixWidth / 18) }, () => Math.random() * -40);
+}
+
+function drawMatrix(time) {
+  if (time - matrixLastFrame < 55) {
+    requestAnimationFrame(drawMatrix);
+    return;
+  }
+  matrixLastFrame = time;
+  matrixContext.fillStyle = "rgba(2, 6, 4, 0.12)";
+  matrixContext.fillRect(0, 0, matrixWidth, matrixHeight);
+  matrixContext.font = "15px monospace";
+  matrixDrops.forEach((drop, column) => {
+    const char = matrixChars[Math.floor(Math.random() * matrixChars.length)];
+    matrixContext.fillStyle = Math.random() > 0.97 ? "#caffd5" : "#00d94c";
+    matrixContext.fillText(char, column * 18, drop * 18);
+    if (drop * 18 > matrixHeight && Math.random() > 0.975) matrixDrops[column] = 0;
+    else matrixDrops[column] += 0.45;
+  });
+  requestAnimationFrame(drawMatrix);
+}
+
+resizeMatrix();
+window.addEventListener("resize", resizeMatrix);
+requestAnimationFrame(drawMatrix);
+</script>
+
+<script>
+const MAX_CHARS = 100000;
+const CLIENT_TIMEOUT_MS = 170000;
+
+const input = document.querySelector("#log-input");
+const countLabel = document.querySelector("#char-count");
+const analyzeButton = document.querySelector("#analyze-button");
+const clearButton = document.querySelector("#clear-button");
+const statusLine = document.querySelector("#status");
+const results = document.querySelector("#results");
+
+let cards = [];
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function setStatus(message, kind = "", busy = false) {
+  statusLine.className = kind;
+  statusLine.replaceChildren();
+  if (busy) {
+    const spin = el("span", "spinner");
+    spin.style.display = "inline-block";
+    spin.style.verticalAlign = "middle";
+    spin.style.marginRight = "8px";
+    statusLine.append(spin);
+  }
+  statusLine.append(message);
+}
+
+function updateCount() {
+  countLabel.textContent = `${input.value.length} / ${MAX_CHARS}`;
+}
+
+function setBusy(busy) {
+  analyzeButton.disabled = busy;
+  analyzeButton.textContent = busy ? "Аналізую…" : "Проаналізувати";
+}
+
+function renderIncident(item) {
+  const card = el("article", "card");
+  const header = el("header");
+  header.append(el("span", "etype", item.error_type));
+  if (item.count > 1) header.append(el("span", "badge", `повторилась ${item.count} р.`));
+  card.append(header);
+  if (item.message) card.append(el("p", "message", item.message));
+  if (item.where) {
+    const p = el("p", "meta");
+    p.append(el("b", "", "Де: "), item.where);
+    card.append(p);
+  }
+  if (item.request) {
+    const p = el("p", "meta");
+    p.append(el("b", "", "Запит: "), item.request);
+    card.append(p);
+  }
+  const analysis = el("div", "analysis");
+  const pending = el("div", "pending");
+  pending.append(el("span", "spinner"), "Модель аналізує…");
+  analysis.append(pending);
+  card.append(analysis);
+
+  const details = el("details");
+  details.append(el("summary", "", "Фрагмент логу"), el("pre", "", item.excerpt));
+  card.append(details);
+
+  results.append(card);
+  return { analysis, done: false };
+}
+
+function fillResult(index, event) {
+  const card = cards[index];
+  if (!card) return;
+  card.done = true;
+  card.analysis.replaceChildren();
+  if (event.error) {
+    card.analysis.append(el("div", "failed", event.error));
+    return;
+  }
+  card.analysis.append(
+    el("h4", "", "Причина"), el("p", "", event.cause),
+    el("h4", "", "Що робити"), el("p", "", event.fix),
+  );
+}
+
+function markUnfinished(text) {
+  cards.forEach((card) => {
+    if (card.done) return;
+    card.done = true;
+    card.analysis.replaceChildren(el("div", "failed", text));
+  });
+}
+
+function handleEvent(event, state) {
+  if (event.type === "incidents") {
+    state.total = event.total;
+    if (!event.items.length) {
+      setStatus("Помилок не знайдено: у логу немає Traceback, рядків WARNING/ERROR/CRITICAL чи винятків.", "");
+      return;
+    }
+    cards = event.items.map(renderIncident);
+    const extra = event.total > event.items.length ? ` Показано перші ${event.items.length} із ${event.total}.` : "";
+    setStatus(`Знайдено унікальних помилок: ${event.total}. Модель аналізує по черзі…${extra}`, "", true);
+  } else if (event.type === "result") {
+    fillResult(event.index, event);
+  } else if (event.type === "error") {
+    state.failed = true;
+    setStatus(event.message, "error");
+    markUnfinished("Не проаналізовано.");
+  } else if (event.type === "done") {
+    state.finished = true;
+  }
+}
+
+async function analyze() {
+  const log = input.value.trim();
+  if (!log) {
+    setStatus("Встав лог або traceback.", "error");
+    input.focus();
+    return;
+  }
+  if (log.length > MAX_CHARS) {
+    setStatus(`Лог завеликий: максимум ${MAX_CHARS} символів.`, "error");
+    return;
+  }
+
+  setBusy(true);
+  results.replaceChildren();
+  cards = [];
+  setStatus("Надсилаю лог і шукаю помилки…", "", true);
+
+  const state = { total: 0, failed: false, finished: false };
+  let connected = false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CLIENT_TIMEOUT_MS);
+  try {
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ log }),
+      signal: controller.signal,
+    });
+    connected = true;
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error || "Не вдалося проаналізувати лог.");
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (line) handleEvent(JSON.parse(line), state);
+      }
+    }
+    if (state.finished && !state.failed && cards.length) {
+      const failedCount = cards.filter((c) => c.analysis.querySelector(".failed")).length;
+      if (failedCount) setStatus(`Готово, але для ${failedCount} з ${cards.length} пояснення не отримано.`, "error");
+      else setStatus(`Готово: проаналізовано ${cards.length} з ${state.total}.`, "success");
+    } else if (!state.finished && !state.failed && cards.length) {
+      markUnfinished("Відповідь не отримано.");
+      setStatus("Зʼєднання зі застосунком перервано.", "error");
+    }
+  } catch (error) {
+    markUnfinished("Не проаналізовано.");
+    let message = error.message;
+    if (error.name === "AbortError") message = "Час очікування вичерпано. Спробуй менший фрагмент логу або перевір, чи відповідає Ollama.";
+    else if (error instanceof TypeError) message = connected
+      ? "Зʼєднання зі застосунком перервано."
+      : "Не вдалося зʼєднатися із застосунком. Запусти python server.py (див. README.md).";
+    else if (error instanceof SyntaxError) message = "Застосунок повернув відповідь у неочікуваному форматі.";
+    setStatus(message, "error");
+  } finally {
+    clearTimeout(timer);
+    setBusy(false);
+  }
+}
+
+input.addEventListener("input", updateCount);
+analyzeButton.addEventListener("click", analyze);
+clearButton.addEventListener("click", () => {
+  input.value = ""; updateCount(); setStatus(""); results.replaceChildren(); cards = [];
+  input.focus();
+});
+updateCount();
+</script>
+</body>
+</html>
